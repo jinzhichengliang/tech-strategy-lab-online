@@ -94,22 +94,81 @@ function goHome(){if(location.hash){location.hash='';return}renderRoute()}
 function toggleStar(key){if(favorites.has(key))favorites.delete(key);else favorites.add(key);save('favorites',[...favorites]);nav();for(const b of document.querySelectorAll('[data-star]'))if(b.dataset.star===key){b.textContent=favorites.has(key)?'★':'☆';b.classList.toggle('saved',favorites.has(key));b.setAttribute('aria-label',favorites.has(key)?'取消收藏':'收藏资料')}if(onlyFavorites&&!current)applyFilters()}
 function star(x){const yes=favorites.has(x.recordKey);return '<button class="icon-btn '+(yes?'saved':'')+'" data-star="'+esc(x.recordKey)+'" aria-label="'+(yes?'取消收藏':'收藏资料')+'">'+(yes?'★':'☆')+'</button>'}
 function badges(x){return '<span class="pill">'+esc(x.label||x.kind)+'</span><span>'+esc(x.source||x.src||'')+'</span><span class="pill '+(read(x)&&!automatic(x)?'good':'wait')+'">'+(automatic(x)?'自动整理 · 待核验':read(x)?'有研读记录':'待研读')+'</span><span class="pill tech">'+esc(x.sub)+'</span>'}
+// Source abstracts are independent of editorial reviews.
+const abstractCache=new Map(),translations=new Map()
+function doiFor(x){
+ try{const u=new URL(x.url);if(u.hostname!=='doi.org')return ''
+ const doi=decodeURIComponent(u.pathname.slice(1));return /^10\.\d{4,9}\/[^\s]+$/i.test(doi)?doi:''}catch{return ''}
+}
+function bilingual(x){
+ const doi=doiFor(x),zh=x.abstractZh||translations.get(x.recordKey)||'',raw=x.abstract||'',known=!!(raw||doi)
+ const label=x.kind==='论文'?'作者摘要':x.kind==='专利'?'专利摘要':'来源简介'
+ return '<section class="source-abstract" data-key="'+esc(x.recordKey)+'"><div class="abstract-label">'+label+' · 中文<span class="zh-origin">'+(x.abstractZh?'机译':zh?'本机翻译':'')+'</span></div><p class="zh-text" lang="zh-CN">'+esc(zh||(known?'暂无中文译文。':'来源暂未提供可用摘要。'))+'</p>'+
+ (known&&!zh?'<button class="small-btn translate-abstract" type="button">本机翻译摘要</button>':'')+
+ (known?'<details class="english"><summary>英文原文 · '+label+'</summary><p lang="en" class="source-en">'+esc(raw||'展开后读取来源摘要。')+'</p></details>':'')+
+ '<div class="abstract-source">'+link(x.url,'查看来源')+'</div></section>'
+}
+async function fetchAbstract(x){
+ if(x.abstract)return x.abstract
+ const doi=doiFor(x);if(!doi)return ''
+ if(!abstractCache.has(doi))abstractCache.set(doi,(async()=>{
+ const r=await fetch('https://api.crossref.org/works/'+encodeURIComponent(doi),{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(12000)})
+ if(!r.ok)throw Error('读取失败')
+ const m=(await r.json()).message
+ if(m?.DOI?.toLowerCase()!==doi.toLowerCase()||typeof m.abstract!=='string'||m.abstract.length>64000)return ''
+ return m.abstract.replace(/<[^>]*>/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/\s+/g,' ').trim()
+ })().catch(e=>{abstractCache.delete(doi);throw e}))
+ return abstractCache.get(doi)
+}
+let localTranslator
+function bindAbstracts(root,items){
+ for(const box of root.querySelectorAll('.source-abstract')){
+ const x=items.find(v=>v.recordKey===box.dataset.key);if(!x)continue
+ const details=box.querySelector('.english'),en=box.querySelector('.source-en'),zh=box.querySelector('.zh-text'),btn=box.querySelector('.translate-abstract')
+ async function source(){
+ if(!x.abstract)en.textContent='正在向 Crossref 读取摘要…'
+ try{const t=await fetchAbstract(x);en.textContent=t||'来源未返回摘要，请查看原站。';return t}
+ catch{en.textContent='摘要暂时无法读取，请查看原站或重新展开。';return ''}
+ }
+ if(details)details.ontoggle=()=>{if(details.open&&!x.abstract)source()}
+ if(!btn)continue
+ async function translate(manual){
+ if(btn.disabled)return
+ btn.disabled=true
+ try{
+ if(typeof Translator==='undefined')throw Error('当前浏览器不支持本机翻译，可展开英文摘要或查看来源。')
+ const opts={sourceLanguage:'en',targetLanguage:'zh'},state=await Translator.availability(opts)
+ if(state==='unavailable')throw Error('本机英中翻译不可用，可展开英文摘要或查看来源。')
+ if(!manual&&state!=='available')return
+ zh.textContent='正在准备中文译文…'
+ const tr=await (localTranslator??=Translator.create(opts).catch(e=>{localTranslator=null;throw e}))
+ const raw=await source();if(!raw)throw Error('未取得来源摘要，暂时无法翻译。')
+ const t=await tr.translate(raw)
+ if(!/[一-龥]/.test(t))throw Error('未能生成中文译文，请对照来源。')
+ translations.set(x.recordKey,t);zh.textContent=t;box.querySelector('.zh-origin').textContent='本机翻译';btn.hidden=true
+ }catch(e){zh.textContent=e.message&&/^(当前浏览器|本机英中|未取得|未能生成)/.test(e.message)?e.message:'本机翻译暂不可用，请展开英文摘要或查看来源。'}
+ finally{btn.disabled=false}
+ }
+ btn.onclick=()=>translate(true)
+ if(typeof Translator!=='undefined'&&x.abstract)translate(false)
+ }
+}
+
 function card(x){
  const r=x.review,source=SourceGuide.plan(x)
  return '<article class="card"><div class="row"><div class="cardmeta">'+badges(x)+'<span>'+esc(dateKey(x)||'日期待核验')+'</span></div>'+star(x)+'</div><h3><a href="'+articleURL(x)+'">'+esc(displayName(x))+'</a></h3><div class="byline">'+esc(by(x)||'来源未提供完整署名')+'</div>'+
  (original(x)!==displayName(x)?'<details><summary>英文原文 · Title（来源原题）</summary><p>'+esc(original(x))+'</p></details>':'')+
- '<div class="links">'+link(x.url,'查看原文')+' '+link(source.pdf,'论文 PDF')+'</div>'+
- (read(x)?'<div class="abstract-label">'+(automatic(x)?'自动整理 · 待核验':'研读记录')+' · 内容摘要</div><p>'+esc(r.abstract||r.summary)+'</p><div class="abstract-label">核心结论与战略意义</div><p>'+esc(r.summary)+'</p>':'<p class="muted">已采集公开题录，尚无可展示的研究解读。可查阅来源或使用 V2.1 原文精读。</p>')+
+ bilingual(x)+(source.pdf?'<div class="links">'+link(source.pdf,'论文 PDF')+'</div>':'')+
  '<div class="row"><div class="muted">'+esc(org(x).slice(0,200))+'</div><div class="links"><a class="readlink" href="'+articleURL(x)+'">'+(read(x)?'查看图文解读':'查看题录与原文')+' →</a></div></div></article>'
 }
 function filtered(){
  let r=rows.filter(x=>(onlyFavorites?favorites.has(x.recordKey):inSubject(x,subject))&&typeMatch(x,kind)&&(!stage||stage==='read'&&read(x)||stage==='automatic'&&automatic(x)||stage==='pending'&&!read(x))&&(!month||dateKey(x).startsWith(month))&&(!arxivOnly||isArxiv(x))&&(!recentOnly||isRecent(x)))
- const t=norm(query.trim());if(t)r=r.filter(x=>norm([x.title,x.original,x.titleZh,x.review?.title,x.review?.abstract,x.review?.summary,x.review?.design,x.review?.apply,x.review?.problem,x.review?.organization,by(x),org(x),x.source,x.sub].join(' ')).includes(t))
+ const t=norm(query.trim());if(t)r=r.filter(x=>norm([x.title,x.original,x.titleZh,x.abstractZh,x.abstract,x.review?.title,x.review?.abstract,x.review?.summary,x.review?.design,x.review?.apply,x.review?.problem,x.review?.organization,by(x),org(x),x.source,x.sub].join(' ')).includes(t))
  return r.sort((a,b)=>sort==='arxiv'?Number(isArxiv(b))-Number(isArxiv(a))||dateKey(b).localeCompare(dateKey(a)):sort==='review'?Number(read(b))-Number(read(a))||Number(read(b)&&!automatic(b))-Number(read(a)&&!automatic(a))||Number(isArxiv(b))-Number(isArxiv(a))||dateKey(b).localeCompare(dateKey(a)):dateKey(b).localeCompare(dateKey(a))||Number(isArxiv(b))-Number(isArxiv(a)))
 }
 function applyFilters(){
  const r=filtered(),n=Math.max(1,Math.ceil(r.length/pageSize));page=Math.max(1,Math.min(page,n));$('resultCount').textContent='筛选结果 '+fmt(r.length)+' 篇';$('pages').textContent='第 '+page+' / '+n+' 页';$('prev').disabled=page<=1;$('next').disabled=page>=n;$('cards').innerHTML=r.slice((page-1)*pageSize,page*pageSize).map(card).join('')||'<div class="empty">没有符合当前条件的资料。</div>';
- for(const b of $('cards').querySelectorAll('[data-star]'))b.onclick=()=>toggleStar(b.dataset.star)
+ bindAbstracts($('cards'),r.slice((page-1)*pageSize,page*pageSize));for(const b of $('cards').querySelectorAll('[data-star]'))b.onclick=()=>toggleStar(b.dataset.star)
  for(const b of document.querySelectorAll('[data-filter]')){const v=b.dataset.value,k=b.dataset.filter,selected=k==='stage'?stage===v:k==='kind'?kind===v:k==='arxiv'?arxivOnly:recentOnly;b.setAttribute('aria-pressed',String(selected))}
 }
 const filterButton=(k,v,label)=>'<button data-filter="'+k+'" data-value="'+esc(v)+'" aria-pressed="false">'+esc(label)+'</button>'
@@ -130,16 +189,16 @@ function renderList(){
  $('prev').onclick=()=>{page--;applyFilters();window.scrollTo({top:0,behavior:'smooth'})};$('next').onclick=()=>{page++;applyFilters();window.scrollTo({top:0,behavior:'smooth'})}
  applyFilters();status()
 }
-function reviewPanel(x){if(!read(x))return '<div class="empty"><h2>此资料仍待研读</h2><p>已采集公开题录；尚无可展示的研究解读，全文与署名需要核验。可以直接阅读原文或使用 V2.1 解析，不生成推测性解读。</p>'+link(x.url,'前往原始来源')+'　<button class="primary" id="pendingGuide">原文精读</button></div>';const r=x.review;return '<div class="summarybox"><h3>内容总结</h3><p>'+esc(r.summary)+'</p><p class="muted">'+esc(r.automatic?'自动整理 · 待核验：内容可能是正文摘译，作者及单位、图表与完整性仍需对照原文；不能视为严格全文精读。':'研读记录 · 请结合证据与原文核对。')+(r.summaryBasis?' · '+esc(r.summaryBasis):'')+'</p></div><h2>内容摘要</h2><p>'+esc(r.abstract)+'</p><div class="reviewgrid">'+REVIEW_FIELDS.map(([k,v])=>'<div class="reviewblock"><h3>'+esc(v)+'</h3><p>'+esc(r[k])+'</p></div>').join('')+'</div><div class="reviewblock" style="margin-top:14px"><h3>研读范围与证据</h3><p>'+esc(r.scope)+'\n'+esc(r.loc)+'\n研读日期：'+esc(r.readAt)+'</p><div class="links">'+link(r.fullUrl,'核对全文')+'</div></div>'}
+function reviewPanel(x){if(!read(x))return '<div class="empty"><h2>暂无全文解读 · 待研读</h2><p>每轮仅精选 3 篇做全文解读。您可以阅读上方摘要，或自行打开原文。</p>'+link(x.url,'前往原始来源')+'　<button class="primary" id="pendingGuide">原文精读</button></div>';const r=x.review;return '<div class="summarybox"><h3>内容总结</h3><p>'+esc(r.summary)+'</p><p class="muted">'+esc(r.automatic?'自动整理 · 待核验：内容可能是正文摘译，作者及单位、图表与完整性仍需对照原文；不能视为严格全文精读。':'研读记录 · 请结合证据与原文核对。')+(r.summaryBasis?' · '+esc(r.summaryBasis):'')+'</p></div><h2>研读摘要</h2><p>'+esc(r.abstract)+'</p><div class="reviewgrid">'+REVIEW_FIELDS.map(([k,v])=>'<div class="reviewblock"><h3>'+esc(v)+'</h3><p>'+esc(r[k])+'</p></div>').join('')+'</div><div class="reviewblock" style="margin-top:14px"><h3>研读范围与证据</h3><p>'+esc(r.scope)+'\n'+esc(r.loc)+'\n研读日期：'+esc(r.readAt)+'</p><div class="links">'+link(r.fullUrl,'核对全文')+'</div></div>'}
 function routeLinks(x){const route=SourceGuide.plan(x);return [link(x.url,'原始出处'),link(x.review?.fullUrl,'研读全文'),link(route.url,'来源正文'),link(route.pdf,'原始 PDF')].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).join('　')}
 function renderArticle(x){
  current=x;guide=null;guideRequest++;if(pdf){pdf.destroy().catch(()=>{});pdf=null}activeTab='review';nav();window.scrollTo(0,0)
  const authorTitle=x.kind==='专利'?'发明人':['产品','规格','研究'].includes(x.kind)?'作者／发布者':'作者'
  const orgTitle=x.kind==='专利'?'申请人':'单位／机构'
- $('main').innerHTML='<div class="reader"><a class="back" href="#">← 返回资料库</a><section class="article-header"><div class="row"><div class="cardmeta">'+badges(x)+'<span>'+esc(dateKey(x)||'日期待核验')+'</span></div>'+star(x)+'</div><h1 class="article-title">'+esc(displayName(x))+'</h1><div class="original">'+(original(x)!==displayName(x)?esc(original(x)):'')+'</div><div class="credit"><span>'+authorTitle+'</span><span>'+esc(by(x)||'来源未完整提供')+'</span><span>'+orgTitle+'</span><span>'+esc(org(x)||'待核验')+'</span></div><div class="links">'+routeLinks(x)+'</div></section><div class="tabs" role="tablist"><button data-tab="review" role="tab" aria-selected="true">研究解读</button><button data-tab="guide" role="tab" aria-selected="false">原文精读</button><button data-tab="figures" role="tab" aria-selected="false">原图与表格</button><button data-tab="notes" role="tab" aria-selected="false">本机批注</button></div><section class="panel" id="articlePanel"></section></div>'
+ $('main').innerHTML='<div class="reader"><a class="back" href="#">← 返回资料库</a><section class="article-header"><div class="row"><div class="cardmeta">'+badges(x)+'<span>'+esc(dateKey(x)||'日期待核验')+'</span></div>'+star(x)+'</div><h1 class="article-title">'+esc(displayName(x))+'</h1><div class="original">'+(original(x)!==displayName(x)?esc(original(x)):'')+'</div><div class="credit"><span>'+authorTitle+'</span><span>'+esc(by(x)||'来源未完整提供')+'</span><span>'+orgTitle+'</span><span>'+esc(org(x)||'待核验')+'</span></div><div class="links">'+routeLinks(x)+'</div>'+bilingual(x)+'</section><div class="tabs" role="tablist"><button data-tab="review" role="tab" aria-selected="true">'+(read(x)?'研究解读':'未做全文解读')+'</button><button data-tab="guide" role="tab" aria-selected="false">原文精读</button><button data-tab="figures" role="tab" aria-selected="false">原图与表格</button><button data-tab="notes" role="tab" aria-selected="false">本机批注</button></div><section class="panel" id="articlePanel"></section></div>'
  for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>selectTab(b.dataset.tab)
  for(const b of document.querySelectorAll('[data-star]'))b.onclick=()=>toggleStar(x.recordKey)
- selectTab('review')
+ bindAbstracts($('main'),[x]);selectTab('review')
 }
 function selectTab(tab){activeTab=tab;for(const b of document.querySelectorAll('[data-tab]'))b.setAttribute('aria-selected',b.dataset.tab===tab?'true':'false');const out=$('articlePanel');if(!out||!current)return;if(tab==='review'){out.innerHTML=reviewPanel(current);const pg=$('pendingGuide');if(pg)pg.onclick=()=>selectTab('guide');return}if(tab==='notes'){out.innerHTML='<h2>本机阅读批注</h2><p class="muted">批注仅保存在当前浏览器，不会上传或同步到公共资料库。</p><textarea id="noteInput" class="notes" placeholder="记录你的研究想法…">'+esc(notes[current.recordKey]||'')+'</textarea><div class="row"><span class="muted" id="noteStatus"></span><button id="saveNote">保存本机批注</button></div>';$('saveNote').onclick=()=>{notes[current.recordKey]=$('noteInput').value;$('noteStatus').textContent=save('notes',notes)?'已保存在本机':'浏览器存储空间不足'};return}renderGuidePanel()}
 function renderGuidePanel(){
