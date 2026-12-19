@@ -2,6 +2,14 @@
 // Public reader: all data from a single sanitized mirror; no user/service credentials.
 const DATA_ROOT='https://raw.githubusercontent.com/jinzhichengliang/tech-strategy-lab-online/data/'
 const SUBJECTS=['全部资料','服务器侧芯片','端侧芯片','AI 大模型','端侧模型','RRAM','FeRAM']
+const GROUPS=[['AI 算力与模型','AI 算力与模型技术',SUBJECTS.slice(1,5)],['存储技术','存储技术',SUBJECTS.slice(5)]]
+const inSubject=(x,s)=>s==='全部资料'||x.sub===s||GROUPS.some(([g,,subs])=>s===g&&subs.includes(x.sub))
+const isNews=x=>['资讯','产品','研究','规格'].includes(x.kind)
+const isArxiv=x=>x.arxiv===true
+const cutoff=()=>{const now=new Date();now.setFullYear(now.getFullYear()-1);return now.toISOString().slice(0,10)}
+const dateKey=x=>/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(x.date||'')?x.date:''
+const isRecent=x=>dateKey(x).length===10&&dateKey(x)>=cutoff()
+const typeMatch=(x,k)=>!k||k==='资讯'&&isNews(x)||k==='论文资讯'&&(x.kind==='论文'||isNews(x))||k==='其他'&&x.kind!=='论文'&&!isNews(x)||x.kind===k
 const REVIEW_FIELDS=[['problem','问题与指标'],['design','方案与机制'],['effect','效果与测试条件'],['merit','创新亮点'],['limit','局限与不适用条件'],['apply','可借鉴方案与实验']]
 const $=id=>document.getElementById(id)
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -18,8 +26,8 @@ const read=x=>x.read===true&&x.review?.fullRead===true
 const norm=v=>String(v??'').toLowerCase().normalize('NFKC').replace(/reram|阻变存储器/g,'rram').replace(/铁电存储器|f-ram|fram\b/g,'feram')
 const storage=(k, fallback)=>{try{return JSON.parse(localStorage.getItem('zh-public-'+k))??fallback}catch{return fallback}}
 const save=(k,v)=>{try{localStorage.setItem('zh-public-'+k,JSON.stringify(v));return true}catch{return false}}
-let favorites=new Set(storage('favorites',[])),notes=storage('notes',{}),rows=[],manifest=null,warning='',loading=false,subject='全部资料',query='',kind='',stage='',sort='recent',page=1,onlyFavorites=false,current=null,activeTab='review',guide=null,pdf=null,guideRequest=0,pdfLibrary=null
-const pageSize=18
+let favorites=new Set(storage('favorites',[])),notes=storage('notes',{}),rows=[],manifest=null,warning='',loading=false,subject='全部资料',query='',kind='',stage='',sort='arxiv',month='',arxivOnly=false,recentOnly=false,page=1,onlyFavorites=false,current=null,activeTab='review',guide=null,pdf=null,guideRequest=0,pdfLibrary=null
+const pageSize=12
 let dbPromise=null
 function cacheDB(){return dbPromise??=new Promise((resolve,reject)=>{try{const r=indexedDB.open('zhiheng-public-cache',1);r.onupgradeneeded=()=>r.result.createObjectStore('snapshots');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)}catch(e){reject(e)}})}
 async function cached(){try{const db=await cacheDB();return await new Promise((resolve,reject)=>{const r=db.transaction('snapshots').objectStore('snapshots').get('current');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}catch{return null}}
@@ -53,7 +61,11 @@ async function newest(){
  if(rs.length!==m.count||rs.filter(read).length!==m.reviewCount)throw Error('资料总数不一致')
  return {manifest:m,rows:rs}
 }
-function status(){const s=$('syncStatus');s.textContent=loading?'正在检查最新资料…':warning?'同步暂不可用，保留上次数据':manifest?'公开镜像 · '+date(manifest.syncedAt):'尚未同步';s.title=warning||'';$('refresh').disabled=loading;$('refresh').textContent=loading?'更新中…':'立即更新'}
+function status(){
+ const el=$('syncStatus'),button=$('refresh')
+ if(el){el.textContent=loading?'正在检查公开镜像…':warning?'同步暂不可用，保留上次数据':manifest?'最近同步：'+date(manifest.syncedAt):'尚未同步';el.title=warning||''}
+ if(button){button.disabled=loading;button.textContent=loading?'检查中…':'检查最新数据'}
+}
 async function sync(force=false){
  if(loading)return;loading=true;status()
  try{
@@ -67,26 +79,55 @@ async function sync(force=false){
  finally{loading=false;status()}
 }
 function countSummary(rs){return [rs.length,rs.filter(read).length,rs.filter(x=>!read(x)).length]}
-function nav(){const html=SUBJECTS.map(s=>'<button class="navbutton '+(!onlyFavorites&&subject===s?'active':'')+'" data-sub="'+esc(s)+'">'+esc(s)+'<span>'+fmt(s==='全部资料'?rows.length:rows.filter(x=>x.sub===s).length)+'</span></button>').join('');$('subjects').innerHTML=html;for(const b of $('subjects').querySelectorAll('button'))b.onclick=()=>{subject=b.dataset.sub;onlyFavorites=false;page=1;goHome()};$('favoritesNav').classList.toggle('active',onlyFavorites);$('favoritesCount').textContent=fmt(favorites.size)}
+function selectSubject(s){subject=s;onlyFavorites=false;page=1;goHome()}
+function nav(){
+ const active=s=>!onlyFavorites&&subject===s?'active':''
+ $('subjects').innerHTML=GROUPS.map(([g,,subs],i)=>'<button class="navbutton '+active(g)+'" data-sub="'+esc(g)+'"><span class="nav-icon">'+(i?'▤':'▦')+'</span>'+esc(g)+'</button>'+subs.map(s=>'<button class="navbutton subnav '+active(s)+'" data-sub="'+esc(s)+'">'+esc(s)+'<span class="nav-count">'+fmt(rows.filter(x=>x.sub===s).length)+'</span></button>').join('')).join('')
+ for(const b of $('subjects').querySelectorAll('button'))b.onclick=()=>selectSubject(b.dataset.sub)
+ $('overviewNav').classList.toggle('active',!onlyFavorites&&subject==='全部资料')
+ $('favoritesNav').classList.toggle('active',onlyFavorites);$('favoritesCount').textContent=fmt(favorites.size)
+ $('crumb').textContent=current?'图文解读':onlyFavorites?'我的收藏':subject==='全部资料'?'研究概览':subject
+ $('headerQuery').value=query
+}
 function goHome(){if(location.hash){location.hash='';return}renderRoute()}
 function toggleStar(key){if(favorites.has(key))favorites.delete(key);else favorites.add(key);save('favorites',[...favorites]);nav();for(const b of document.querySelectorAll('[data-star]'))if(b.dataset.star===key){b.textContent=favorites.has(key)?'★':'☆';b.classList.toggle('saved',favorites.has(key));b.setAttribute('aria-label',favorites.has(key)?'取消收藏':'收藏资料')}if(onlyFavorites&&!current)applyFilters()}
 function star(x){const yes=favorites.has(x.recordKey);return '<button class="icon-btn '+(yes?'saved':'')+'" data-star="'+esc(x.recordKey)+'" aria-label="'+(yes?'取消收藏':'收藏资料')+'">'+(yes?'★':'☆')+'</button>'}
-function badges(x){return '<span class="pill tech">'+esc(x.sub)+'</span><span class="pill">'+esc(x.label||x.kind)+'</span><span class="pill '+(read(x)?'good':'wait')+'">'+(read(x)?'全文研读':'待研读')+'</span>'}
-function card(x){return '<article class="card"><div class="row"><div class="cardmeta">'+badges(x)+'<span>'+esc(x.date||'')+'</span><span>'+esc(x.source||x.src||'')+'</span></div>'+star(x)+'</div><h3><a href="'+articleURL(x)+'">'+esc(displayName(x))+'</a></h3>'+(original(x)!==displayName(x)?'<div class="original">'+esc(original(x))+'</div>':'')+(read(x)?'<p>'+esc(x.review.summary)+'</p>':'<p class="muted">已采集公开题录，尚无通过核验的全文研读成果。</p>')+'<div class="row"><div class="muted">'+esc(by(x).slice(0,180))+'</div><div class="links">'+link(x.url,'来源')+'<a href="'+articleURL(x)+'">图文精读 →</a></div></div></article>'}
-const dateKey=x=>/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(x.date||'')?x.date:''
-function filtered(){
- let r=rows.filter(x=>(subject==='全部资料'||x.sub===subject||onlyFavorites)&&(!onlyFavorites||favorites.has(x.recordKey))&&(!kind||x.kind===kind||(kind==='资讯'&&['产品','研究','规格'].includes(x.kind)))&&(!stage||stage==='read'&&read(x)||stage==='pending'&&!read(x)))
- const t=norm(query.trim());if(t)r=r.filter(x=>norm([x.title,x.original,x.titleZh,x.review?.title,x.review?.summary,x.review?.design,x.review?.apply,x.review?.problem,x.review?.organization,by(x),org(x),x.source,x.sub].join(' ')).includes(t))
- return r.sort((a,b)=>sort==='arxiv'?Number(!!b.arxiv)-Number(!!a.arxiv)||dateKey(b).localeCompare(dateKey(a)):sort==='review'?Number(read(b))-Number(read(a))||dateKey(b).localeCompare(dateKey(a)):dateKey(b).localeCompare(dateKey(a))||Number(!!b.arxiv)-Number(!!a.arxiv))
+function badges(x){return '<span class="pill">'+esc(x.label||x.kind)+'</span><span>'+esc(x.source||x.src||'')+'</span><span class="pill '+(read(x)?'good':'wait')+'">'+(read(x)?'全文研读':'待研读')+'</span><span class="pill tech">'+esc(x.sub)+'</span>'}
+function card(x){
+ const r=x.review,source=SourceGuide.plan(x)
+ return '<article class="card"><div class="row"><div class="cardmeta">'+badges(x)+'<span>'+esc(dateKey(x)||'日期待核验')+'</span></div>'+star(x)+'</div><h3><a href="'+articleURL(x)+'">'+esc(displayName(x))+'</a></h3><div class="byline">'+esc(by(x)||'来源未提供完整署名')+'</div>'+
+ (original(x)!==displayName(x)?'<details><summary>英文原文 · Title（来源原题）</summary><p>'+esc(original(x))+'</p></details>':'')+
+ '<div class="links">'+link(x.url,'查看原文')+' '+link(source.pdf,'论文 PDF')+'</div>'+
+ (read(x)?'<div class="abstract-label">全文研读 · 内容摘要</div><p>'+esc(r.abstract||r.summary)+'</p><div class="abstract-label">核心结论与战略意义</div><p>'+esc(r.summary)+'</p>':'<p class="muted">已采集公开题录，全文研读待完成。</p>')+
+ '<div class="row"><div class="muted">'+esc(org(x).slice(0,200))+'</div><div class="links"><a class="readlink" href="'+articleURL(x)+'">查看图文解读 →</a></div></div></article>'
 }
-function applyFilters(){const r=filtered(),n=Math.max(1,Math.ceil(r.length/pageSize));page=Math.min(page,n);$('resultCount').textContent='找到 '+fmt(r.length)+' 条资料';$('pages').textContent='第 '+page+' / '+n+' 页';$('prev').disabled=page<=1;$('next').disabled=page>=n;$('cards').innerHTML=r.slice((page-1)*pageSize,page*pageSize).map(card).join('')||'<div class="empty">没有符合当前条件的资料。</div>';for(const b of $('cards').querySelectorAll('[data-star]'))b.onclick=()=>toggleStar(b.dataset.star)}
+function filtered(){
+ let r=rows.filter(x=>(onlyFavorites?favorites.has(x.recordKey):inSubject(x,subject))&&typeMatch(x,kind)&&(!stage||stage==='read'&&read(x)||stage==='pending'&&!read(x))&&(!month||dateKey(x).startsWith(month))&&(!arxivOnly||isArxiv(x))&&(!recentOnly||isRecent(x)))
+ const t=norm(query.trim());if(t)r=r.filter(x=>norm([x.title,x.original,x.titleZh,x.review?.title,x.review?.abstract,x.review?.summary,x.review?.design,x.review?.apply,x.review?.problem,x.review?.organization,by(x),org(x),x.source,x.sub].join(' ')).includes(t))
+ return r.sort((a,b)=>sort==='arxiv'?Number(isArxiv(b))-Number(isArxiv(a))||dateKey(b).localeCompare(dateKey(a)):sort==='review'?Number(read(b))-Number(read(a))||dateKey(b).localeCompare(dateKey(a)):dateKey(b).localeCompare(dateKey(a))||Number(isArxiv(b))-Number(isArxiv(a)))
+}
+function applyFilters(){
+ const r=filtered(),n=Math.max(1,Math.ceil(r.length/pageSize));page=Math.max(1,Math.min(page,n));$('resultCount').textContent='筛选结果 '+fmt(r.length)+' 篇';$('pages').textContent='第 '+page+' / '+n+' 页';$('prev').disabled=page<=1;$('next').disabled=page>=n;$('cards').innerHTML=r.slice((page-1)*pageSize,page*pageSize).map(card).join('')||'<div class="empty">没有符合当前条件的资料。</div>';
+ for(const b of $('cards').querySelectorAll('[data-star]'))b.onclick=()=>toggleStar(b.dataset.star)
+ for(const b of document.querySelectorAll('[data-filter]')){const v=b.dataset.value,k=b.dataset.filter,selected=k==='stage'?stage===v:k==='kind'?kind===v:k==='arxiv'?arxivOnly:recentOnly;b.setAttribute('aria-pressed',String(selected))}
+}
+const filterButton=(k,v,label)=>'<button data-filter="'+k+'" data-value="'+esc(v)+'" aria-pressed="false">'+esc(label)+'</button>'
 function renderList(){
- current=null;nav();const total=countSummary(rows)
- $('main').innerHTML='<div class="intro"><div><h1>'+esc(onlyFavorites?'我的收藏':subject==='全部资料'?'研究资料库':subject)+'</h1><p class="muted">公开学术论文、专利及官方产品资讯 · 自动同步研读成果</p></div></div><div class="stats"><div class="stat"><small>公开资料</small><strong>'+fmt(total[0])+'</strong></div><div class="stat"><small>已标记全文研读</small><strong class="accent">'+fmt(total[1])+'</strong></div><div class="stat"><small>待研读题录</small><strong>'+fmt(total[2])+'</strong></div></div>'+(warning?'<div class="error">'+esc(warning)+'</div>':'')+'<div class="toolbar"><input class="search" id="query" type="search" placeholder="搜索标题、作者、技术关键词…" aria-label="关键词搜索" value="'+esc(query)+'"><select id="kind" aria-label="资料类别"><option value="">全部类别</option><option>论文</option><option>资讯</option><option>专利</option></select><select id="stage" aria-label="研读状态"><option value="">全部状态</option><option value="read">全文研读</option><option value="pending">待研读</option></select><select id="sort" aria-label="排序"><option value="recent">最新优先</option><option value="arxiv">arXiv 优先</option><option value="review">全文研读优先</option></select></div><div class="results"><span id="resultCount"></span><span>上次镜像 · '+esc(date(manifest?.syncedAt))+'</span></div><div class="cards" id="cards"></div><div class="pagination"><button class="outline" id="prev">上一页</button><span id="pages"></span><button class="outline" id="next">下一页</button></div>'
- $('kind').value=kind;$('stage').value=stage;$('sort').value=sort
- $('query').oninput=e=>{query=e.target.value;page=1;applyFilters()}
- for(const id of ['kind','stage','sort'])$(id).onchange=e=>{if(id==='kind')kind=e.target.value;else if(id==='stage')stage=e.target.value;else sort=e.target.value;page=1;applyFilters()}
- $('prev').onclick=()=>{page--;applyFilters();window.scrollTo({top:0,behavior:'smooth'})};$('next').onclick=()=>{page++;applyFilters();window.scrollTo({top:0,behavior:'smooth'})};applyFilters()
+ current=null;nav();const total=countSummary(rows),subset=rows.filter(x=>onlyFavorites?favorites.has(x.recordKey):inSubject(x,subject)),stats=countSummary(subset),latest=rows.filter(isRecent),arxiv=latest.filter(isArxiv).length,news=latest.filter(isNews).length,monthOptions=[...new Set(rows.map(x=>dateKey(x).slice(0,7)).filter(t=>/^\d{4}-\d{2}$/.test(t)))].sort().reverse()
+ const title=onlyFavorites?'我的收藏':subject==='全部资料'?'研究概览':subject
+ const tile=GROUPS.map(([g,title,subs],i)=>'<section class="tile '+(i?'mem':'')+'"><div class="eyebrow">'+(i?'MEMORY TECHNOLOGY':'AI COMPUTING')+'</div><h2>'+esc(title)+'</h2><div class="tile-num"><strong>'+fmt(rows.filter(x=>inSubject(x,g)).length)+'</strong>条研究资料</div><div class="tile-chips">'+subs.map(s=>'<button data-tile="'+esc(s)+'" class="'+(!onlyFavorites&&subject===s?'active':'')+'">'+esc(s)+'</button>').join('')+'</div></section>').join('')
+ const filterStatus=filterButton('stage','','全部资料 '+fmt(stats[0]))+filterButton('stage','read','全文研读 '+fmt(stats[1]))+filterButton('stage','pending','待研读 '+fmt(stats[2]))
+ const filterKinds=[['','全部来源'],['论文','仅论文'],['资讯','仅资讯'],['论文资讯','论文＋资讯'],['专利','专利'],['其他','其他']].map(([k,l])=>filterButton('kind',k,l)).join('')
+ const rail='<div class="library-side"><section class="side-panel" id="syncPanel"><h2>采集状态</h2><div class="status-dot '+(warning?'warn':'')+'">'+(warning?'暂未取得新镜像':'公开数据镜像')+'</div><p>'+esc(date(manifest?.syncedAt))+'</p><div class="side-row"><span>公开研究资料</span><strong>'+fmt(total[0])+'</strong></div><div class="side-row"><span>全文研读</span><strong>'+fmt(total[1])+'</strong></div><div class="side-row"><span>待研读</span><strong>'+fmt(total[2])+'</strong></div><p class="local-info">跟随 Sites 公开成果自动同步。“检查最新数据”读取最新镜像，不触发私有采集任务。</p><button class="outline" id="railRefresh">检查最新数据</button></section><section class="side-panel"><h2>主要公开来源</h2><div class="side-row"><span>arXiv</span><strong>'+fmt(rows.filter(isArxiv).length)+'</strong></div><div class="side-row"><span>其他论文</span><strong>'+fmt(rows.filter(x=>x.kind==='论文'&&!isArxiv(x)).length)+'</strong></div><div class="side-row"><span>产品与机构资讯</span><strong>'+fmt(rows.filter(isNews).length)+'</strong></div><div class="side-row"><span>专利</span><strong>'+fmt(rows.filter(x=>x.kind==='专利').length)+'</strong></div></section></div>'
+ $('main').innerHTML='<div class="intro"><div><h1>'+esc(title)+'</h1><p class="muted">全库公开资料 '+fmt(total[0])+' 篇 · 公开镜像自动同步</p></div><button class="outline" id="refresh">检查最新数据</button></div><section class="updatebar '+(warning?'warning':'')+'"><strong>'+(warning?esc(warning):'全文研读 '+fmt(total[1])+' 篇 · 待研读 '+fmt(total[2])+' 篇')+'</strong><small id="syncStatus" role="status"></small></section><section class="overview-strip"><div class="row"><b>近一年公开资料 '+fmt(latest.length)+' 篇 · arXiv '+fmt(arxiv)+' 篇 · 资讯 '+fmt(news)+' 篇</b><div class="filter-row">'+filterButton('recent','1','近一年')+'</div></div><p class="muted">按公开资料日期统计，未核验日期不计入近一年。</p></section><div class="tiles">'+tile+'</div><div class="library-grid"><section class="library-panel"><div class="listhead"><h2 id="resultCount"></h2><span class="muted">公开研究资料</span></div><div class="filter-controls"><div class="filter-row">'+filterStatus+'</div><div class="filter-row" role="group" aria-label="资料来源">'+filterKinds+'</div><div class="filter-row"><select id="month" aria-label="月份"><option value="">全部月份</option>'+monthOptions.map(m=>'<option>'+esc(m)+'</option>').join('')+'</select>'+filterButton('arxiv','1','仅 arXiv')+'<select id="sort" aria-label="排序"><option value="arxiv">arXiv 优先</option><option value="recent">最新优先</option><option value="review">全文研读优先</option></select></div></div><div class="cards" id="cards"></div><div class="pagination"><button class="outline" id="prev">上一页</button><span id="pages"></span><button class="outline" id="next">下一页</button></div></section>'+rail+'</div>'
+ $('month').value=month;$('sort').value=sort
+ $('refresh').onclick=$('railRefresh').onclick=()=>sync(true)
+ $('month').onchange=e=>{month=e.target.value;page=1;applyFilters()}
+ $('sort').onchange=e=>{sort=e.target.value;page=1;applyFilters()}
+ for(const b of document.querySelectorAll('[data-filter]'))b.onclick=()=>{const k=b.dataset.filter,v=b.dataset.value;if(k==='stage')stage=v;if(k==='kind')kind=v;if(k==='arxiv')arxivOnly=!arxivOnly;if(k==='recent')recentOnly=!recentOnly;page=1;applyFilters()}
+ for(const b of document.querySelectorAll('[data-tile]'))b.onclick=()=>selectSubject(b.dataset.tile)
+ $('prev').onclick=()=>{page--;applyFilters();window.scrollTo({top:0,behavior:'smooth'})};$('next').onclick=()=>{page++;applyFilters();window.scrollTo({top:0,behavior:'smooth'})}
+ applyFilters();status()
 }
 function reviewPanel(x){if(!read(x))return '<div class="empty"><h2>此资料仍待研读</h2><p>已采集题录；尚未完成全文和署名核验。不生成推测性解读。</p>'+link(x.url,'前往原始来源')+'</div>';const r=x.review;return '<div class="summarybox"><h3>内容总结</h3><p>'+esc(r.summary)+'</p><p class="muted">'+esc(r.automatic?'自动整理，需对照原文。':'研读记录')+(r.summaryBasis?' · '+esc(r.summaryBasis):'')+'</p></div><h2>内容摘要</h2><p>'+esc(r.abstract)+'</p><div class="reviewgrid">'+REVIEW_FIELDS.map(([k,v])=>'<div class="reviewblock"><h3>'+esc(v)+'</h3><p>'+esc(r[k])+'</p></div>').join('')+'</div><div class="reviewblock" style="margin-top:14px"><h3>研读范围与证据</h3><p>'+esc(r.scope)+'\n'+esc(r.loc)+'\n研读日期：'+esc(r.readAt)+'</p><div class="links">'+link(r.fullUrl,'核对全文')+'</div></div>'}
 function routeLinks(x){const route=SourceGuide.plan(x);return [link(x.url,'原始出处'),link(x.review?.fullUrl,'研读全文'),link(route.url,'来源正文'),link(route.pdf,'原始 PDF')].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).join('　')}
@@ -94,7 +135,7 @@ function renderArticle(x){
  current=x;guide=null;guideRequest++;if(pdf){pdf.destroy().catch(()=>{});pdf=null}activeTab='review';nav();window.scrollTo(0,0)
  const authorTitle=x.kind==='专利'?'发明人':['产品','规格','研究'].includes(x.kind)?'作者／发布者':'作者'
  const orgTitle=x.kind==='专利'?'申请人':'单位／机构'
- $('main').innerHTML='<div class="reader"><a class="back" href="#">← 返回资料库</a><section class="article-header"><div class="row"><div class="cardmeta">'+badges(x)+'<span>'+esc(x.date||'')+'</span><span>'+esc(x.source||x.src||'')+'</span></div>'+star(x)+'</div><h1 class="article-title">'+esc(displayName(x))+'</h1><div class="original">'+(original(x)!==displayName(x)?esc(original(x)):'')+'</div><div class="credit"><span>'+authorTitle+'</span><span>'+esc(by(x)||'来源未完整提供')+'</span><span>'+orgTitle+'</span><span>'+esc(org(x)||'待核验')+'</span></div><div class="links">'+routeLinks(x)+'</div></section><div class="tabs" role="tablist"><button data-tab="review" role="tab" aria-selected="true">研究解读</button><button data-tab="guide" role="tab" aria-selected="false">原文精读</button><button data-tab="figures" role="tab" aria-selected="false">原图与表格</button><button data-tab="notes" role="tab" aria-selected="false">本机批注</button></div><section class="panel" id="articlePanel"></section></div>'
+ $('main').innerHTML='<div class="reader"><a class="back" href="#">← 返回资料库</a><section class="article-header"><div class="row"><div class="cardmeta">'+badges(x)+'<span>'+esc(dateKey(x)||'日期待核验')+'</span></div>'+star(x)+'</div><h1 class="article-title">'+esc(displayName(x))+'</h1><div class="original">'+(original(x)!==displayName(x)?esc(original(x)):'')+'</div><div class="credit"><span>'+authorTitle+'</span><span>'+esc(by(x)||'来源未完整提供')+'</span><span>'+orgTitle+'</span><span>'+esc(org(x)||'待核验')+'</span></div><div class="links">'+routeLinks(x)+'</div></section><div class="tabs" role="tablist"><button data-tab="review" role="tab" aria-selected="true">研究解读</button><button data-tab="guide" role="tab" aria-selected="false">原文精读</button><button data-tab="figures" role="tab" aria-selected="false">原图与表格</button><button data-tab="notes" role="tab" aria-selected="false">本机批注</button></div><section class="panel" id="articlePanel"></section></div>'
  for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>selectTab(b.dataset.tab)
  for(const b of document.querySelectorAll('[data-star]'))b.onclick=()=>toggleStar(x.recordKey)
  selectTab('review')
@@ -153,6 +194,12 @@ function renderGuideContent(){
 async function renderPDFPage(n,button){if(!pdf)return;const host=$('canvas-'+n);if(!host||host.querySelector('canvas'))return;button.disabled=true;try{const p=await pdf.getPage(n),viewport=p.getViewport({scale:Math.min(1.7,1100/p.getViewport({scale:1}).width)}),canvas=document.createElement('canvas');canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);host.appendChild(canvas);await p.render({canvasContext:canvas.getContext('2d'),viewport}).promise;p.cleanup()}catch{host.textContent='原页渲染失败，请打开本机 PDF。'}finally{button.disabled=false}}
 async function translateGuide(){const g=guide;if(!g||typeof Translator==='undefined')return;const b=$('translate');if(b)b.disabled=true;try{const state=await Translator.availability({sourceLanguage:'en',targetLanguage:'zh'});if(state==='unavailable')throw Error('本浏览器尚未提供英中翻译');const t=await Translator.create({sourceLanguage:'en',targetLanguage:'zh'});for(const s of g.sections)for(const p of s.blocks){if(guide!==g||!$('guideContent'))return;if(p.type==='p'&&!p.zh&&p.text&&!/^[\s\p{Script=Han}，。]+$/u.test(p.text)){const zh=await t.translate(p.text);if(typeof zh==='string'&&/[\u4e00-\u9fff]/.test(zh)){p.zh=zh;const el=document.querySelector('[data-segment="'+p.n+'"]');if(el)el.textContent=zh}}}}catch(e){if($('guideState'))$('guideState').insertAdjacentHTML('beforeend','<p class="muted">'+esc(e.message||'翻译暂不可用，保留原文')+'</p>')}finally{if($('translate'))$('translate').disabled=false}}
 function renderRoute(){let key='';try{if(location.hash.startsWith('#article='))key=decodeURIComponent(location.hash.slice(9))}catch{}if(key){const x=rows.find(x=>x.recordKey===key);if(x){renderArticle(x);return}if(rows.length){current=null;$('main').innerHTML='<div class="empty"><h2>资料未找到</h2><a href="#">返回资料库</a></div>';return}}if(current&&pdf){pdf.destroy().catch(()=>{});pdf=null}guideRequest++;renderList()}
-$('favoritesNav').onclick=()=>{onlyFavorites=true;subject='全部资料';page=1;goHome()};$('refresh').onclick=()=>sync(true);window.addEventListener('hashchange',renderRoute)
+$('overviewNav').onclick=()=>selectSubject('全部资料')
+$('favoritesNav').onclick=()=>{onlyFavorites=true;subject='全部资料';page=1;goHome()}
+$('syncNav').onclick=()=>{if(current){goHome();setTimeout(()=>$('syncPanel')?.scrollIntoView({behavior:'smooth',block:'start'}),100)}else $('syncPanel')?.scrollIntoView({behavior:'smooth',block:'start'})}
+$('globalSearch').onsubmit=e=>{e.preventDefault();query=$('headerQuery').value;page=1;if(current){subject='全部资料';onlyFavorites=false;goHome()}else if(rows.length)applyFilters()}
+$('headerQuery').oninput=e=>{query=e.target.value;page=1;if(!current&&rows.length)applyFilters()}
+window.addEventListener('hashchange',renderRoute)
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});setInterval(()=>{if(!document.hidden)sync()},300000)
 sync()
+
