@@ -77,7 +77,44 @@ async function readManifest(){
   }
  }
 }
+const LIVE_ROOT='https://zhiheng-public-data.jinzhichengliang0533.chatgpt.site/'
+async function readLive(old,signal){
+ async function get(path){
+  const res=await fetch(LIVE_ROOT+path,{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(60000)]):AbortSignal.timeout(60000)})
+  if(!res.ok)throw Error('实时资料读取失败，HTTP '+res.status)
+  return res
+ }
+ const head=async()=>await (await get('manifest.json?t='+Date.now())).json()
+ const m=await head()
+ if(m?.schema!==2||!Number.isSafeInteger(m.at)||Date.parse(m.syncedAt)!==m.at||!Number.isSafeInteger(m.count)||m.count<1||m.count>100000||!Number.isSafeInteger(m.size)||m.size<1||m.size>50000000||!/^[a-f0-9]{64}$/.test(m.dataVersion))throw Error('公开版本清单格式错误')
+ if(old&&m.at<Date.parse(old.syncedAt))throw Error('版本时间异常，保留原数据')
+ if(m.at===old?.at&&m.dataVersion===old?.dataVersion)return null
+ const bytes=await (await get('snapshot/'+m.dataVersion+'.gz')).arrayBuffer()
+ if(bytes.byteLength!==m.size||await sha(bytes)!==m.dataVersion)throw Error('公开数据校验失败')
+ const rs=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+ const keys=new Set()
+ if(!Array.isArray(rs)||rs.length!==m.count)throw Error('资料数量不一致')
+ let n=0
+ for(const x of rs){
+  if(!x||typeof x.recordKey!=='string'||keys.has(x.recordKey)||typeof x.title!=='string'||!/^https:\/\//.test(x.url)||typeof x.read!=='boolean'||(x.read&&x.review?.fullRead!==true))throw Error('资料记录校验失败')
+  keys.add(x.recordKey);if(x.read)n++
+ }
+ if(n!==m.reviewCount)throw Error('研读数量不一致')
+ const verify=await head()
+ if(verify.at!==m.at||verify.dataVersion!==m.dataVersion)throw Error('核验期间版本变更，请重试')
+ return {manifest:m,rows:rs}
+}
+
 async function newest(){
+ try{return await readLive(manifest)}
+ catch(e){
+  if(manifest||String(e.message).includes('核验期间'))throw e
+  const backup=await fromBranch()
+  backup.backup=true
+  return backup
+ }
+}
+async function fromBranch(){
  const m=await readManifest()
  if(manifest&&Date.parse(m.syncedAt)<Date.parse(manifest.syncedAt))throw Error('正在等待新版本')
  if(m.dataVersion===manifest?.dataVersion)return null
@@ -130,7 +167,7 @@ function requestUpdate(action='run'){
 window.addEventListener('message',e=>{
  if(e.origin!==OWNER_SITE||!ownerWindow||e.source!==ownerWindow||e.data?.type!=='zh-mirror-v1')return
  const key=e.data.state
- if(key==='queued')changeHint('已提交，等待每日同步检查。下方显示上次核验成功的公开版本。')
+ if(key==='publishing'||key==='queued')changeHint('正在发布并核验，完成后自动刷新。')
  if(key==='running')changeHint('正在检查来源。请保持确认窗口打开。')
  if(key==='check')changeHint('请在确认窗口查看详情，暂未确认同步。')
  if(key==='verified'){changeHint('两端已核验，正在读取公开版本。');sync(true)}
@@ -141,17 +178,20 @@ function status(){
  if($('railRefresh'))$('railRefresh').disabled=loading
  if(button){button.disabled=loading;button.textContent=loading?'检查中…':'检查最新数据'}
 }
+let refreshAgain=false
 async function sync(force=false){
- if(loading)return;loading=true;status();if($('retry')){$('retry').disabled=true;$('retry').textContent='检查中…'}
+ const previousWarning=warning
+ if(loading){if(force)refreshAgain=true;return}loading=true;if(force||!manifest)status();if($('retry')){$('retry').disabled=true;$('retry').textContent='检查中…'}
  try{
   if(!manifest){const old=await cached();if(old?.manifest?.count===old?.rows?.length&&old?.rows?.length){manifest=old.manifest;rows=old.rows;renderRoute()}}
   let next
-  try{next=await newest()}catch(e){if(!String(e.message).includes('分片核验'))throw e;next=await newest()}
-  warning=''
-  if(next){if(manifest&&ownerHint.startsWith('两端已核验'))changeHint('已核验新的公开版本。');manifest=next.manifest;rows=next.rows;await persist(next);if(!current||!document.querySelector('.reader'))renderRoute()}
-  if(!current)renderList()
- }catch(e){warning='最新数据暂无法读取（'+String(e.message).slice(0,120)+'）。'+(rows.length?'当前保留上次成功校验的数据。':'请检查网络并点击重试。');if(!rows.length)$('main').innerHTML='<div class="empty"><h2>暂时无法加载研究资料</h2><p>'+esc(warning)+'</p><button id="retry">重试</button> <button id="ownerRetry">更新与同步 ↗</button><p role="status" id="requestState"></p></div>', $('retry').onclick=()=>sync(true),$('ownerRetry').onclick=()=>requestUpdate();else if(!current)renderList()}
- finally{loading=false;status()}
+  try{next=await newest()}catch(e){if(!String(e.message).includes('核验期间'))throw e;next=await newest()}
+  warning=next?.backup?'实时服务暂不可用，显示 Git 快照。':''
+  if(next){manifest=next.manifest;rows=next.rows;await persist(next);if(!current||!document.querySelector('.reader'))renderRoute()}
+  if(!warning&&ownerHint.startsWith('两端已核验'))changeHint('已核验公开资料 '+fmt(rows.length)+' 条。')
+  if(!current&&(force||previousWarning!==warning))renderList()
+ }catch(e){warning='最新数据暂无法读取（'+String(e.message).slice(0,120)+'）。'+(rows.length?'当前保留上次成功校验的数据。':'请检查网络并点击重试。');if(!rows.length)$('main').innerHTML='<div class="empty"><h2>暂时无法加载研究资料</h2><p>'+esc(warning)+'</p><button id="retry">重试</button> <button id="ownerRetry">更新与同步 ↗</button><p role="status" id="requestState"></p></div>', $('retry').onclick=()=>sync(true),$('ownerRetry').onclick=()=>requestUpdate();else if(!current&&(force||previousWarning!==warning))renderList()}
+ finally{loading=false;status();if(refreshAgain){refreshAgain=false;sync(true)}}
 }
 function countSummary(rs){return [rs.length,rs.filter(read).length,rs.filter(x=>!read(x)).length]}
 function selectSubject(s){subject=s;onlyFavorites=false;page=1;goHome()}
@@ -252,7 +292,7 @@ function renderList(){
  const tile=GROUPS.map(([g,title,subs],i)=>'<section class="tile '+(i?'mem':'')+'"><div class="eyebrow">'+(i?'MEMORY TECHNOLOGY':'AI COMPUTING')+'</div><h2>'+esc(title)+'</h2><div class="tile-num"><strong>'+fmt(rows.filter(x=>inSubject(x,g)).length)+'</strong>条研究资料</div><div class="tile-chips">'+subs.map(s=>'<button data-tile="'+esc(s)+'" class="'+(!onlyFavorites&&subject===s?'active':'')+'">'+esc(s)+'</button>').join('')+'</div></section>').join('')
  const filterStatus=filterButton('stage','','全部资料 '+fmt(stats[0]))+filterButton('stage','read','有研读记录 '+fmt(stats[1]))+filterButton('stage','automatic','自动整理待核验 '+fmt(subset.filter(automatic).length))+filterButton('stage','pending','待研读 '+fmt(stats[2]))
  const filterKinds=[['','全部来源'],['论文','仅论文'],['资讯','仅资讯'],['论文资讯','论文＋资讯'],['专利','专利'],['其他','其他']].map(([k,l])=>filterButton('kind',k,l)).join('')
- const rail='<div class="library-side"><section class="side-panel" id="syncPanel"><h2>采集状态</h2><div class="status-dot '+(warning?'warn':'')+'">'+(warning?'暂未取得新镜像':'公开数据镜像')+'</div><p>'+esc(date(manifest?.syncedAt))+'</p><div class="side-row"><span>公开研究资料</span><strong>'+fmt(total[0])+'</strong></div><div class="side-row"><span>有研读记录</span><strong>'+fmt(total[1])+'</strong></div><div class="side-row"><span>其中自动整理待核验</span><strong>'+fmt(rows.filter(automatic).length)+'</strong></div><div class="side-row"><span>待研读</span><strong>'+fmt(total[2])+'</strong></div><p class="local-info">站点所有者可手动采集或仅同步现有资料。每天北京时间 22:30 只检查已提交的同步任务。检查最新数据仅刷新公开版。</p><button class="outline" id="syncOnly" style="width:100%;margin-bottom:8px">只同步已有资料</button><button class="outline" id="railRefresh">检查最新数据</button></section><section class="side-panel"><h2>主要公开来源</h2><div class="side-row"><span>arXiv</span><strong>'+fmt(rows.filter(isArxiv).length)+'</strong></div><div class="side-row"><span>其他论文</span><strong>'+fmt(rows.filter(x=>x.kind==='论文'&&!isArxiv(x)).length)+'</strong></div><div class="side-row"><span>产品与机构资讯</span><strong>'+fmt(rows.filter(isNews).length)+'</strong></div><div class="side-row"><span>专利</span><strong>'+fmt(rows.filter(x=>x.kind==='专利').length)+'</strong></div></section></div>'
+ const rail='<div class="library-side"><section class="side-panel" id="syncPanel"><h2>采集状态</h2><div class="status-dot '+(warning?'warn':'')+'">'+(warning?'暂未取得新镜像':'公开数据镜像')+'</div><p>'+esc(date(manifest?.syncedAt))+'</p><div class="side-row"><span>公开研究资料</span><strong>'+fmt(total[0])+'</strong></div><div class="side-row"><span>有研读记录</span><strong>'+fmt(total[1])+'</strong></div><div class="side-row"><span>其中自动整理待核验</span><strong>'+fmt(rows.filter(automatic).length)+'</strong></div><div class="side-row"><span>待研读</span><strong>'+fmt(total[2])+'</strong></div><p class="local-info">站点所有者可手动采集或仅同步现有资料。手动确认后立即采集、同步。每天北京时间 22:30 仅检查来源，不入库、不发布。「检查最新数据」只刷新本页。</p><button class="outline" id="syncOnly" style="width:100%;margin-bottom:8px">只同步已有资料</button><button class="outline" id="railRefresh">检查最新数据</button></section><section class="side-panel"><h2>主要公开来源</h2><div class="side-row"><span>arXiv</span><strong>'+fmt(rows.filter(isArxiv).length)+'</strong></div><div class="side-row"><span>其他论文</span><strong>'+fmt(rows.filter(x=>x.kind==='论文'&&!isArxiv(x)).length)+'</strong></div><div class="side-row"><span>产品与机构资讯</span><strong>'+fmt(rows.filter(isNews).length)+'</strong></div><div class="side-row"><span>专利</span><strong>'+fmt(rows.filter(x=>x.kind==='专利').length)+'</strong></div></section></div>'
  $('main').innerHTML='<div class="intro"><div><h1>'+esc(title)+'</h1><p class="muted">全库公开资料 '+fmt(total[0])+' 篇 · 手动更新，核验后同步</p></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="outline" id="refresh">检查最新数据</button><button id="requestUpdate" style="background:#076658;color:white;border-radius:8px;padding:10px 14px" title="仅站点所有者可确认采集">立即更新并同步 ↗</button></div></div><div role="status" class="muted" id="requestState" style="margin-bottom:12px">'+esc(ownerHint||'仅所有者可提交更新。公开版保留最近一次核验通过的数据。')+'</div><section class="updatebar '+(warning?'warning':'')+'"><strong>'+(warning?esc(warning):'有研读记录 '+fmt(total[1])+' 篇（其中自动整理待核验 '+fmt(rows.filter(automatic).length)+' 篇） · 待研读 '+fmt(total[2])+' 篇')+'</strong><small id="syncStatus" role="status"></small></section><section class="overview-strip"><div class="row"><b>近一年公开资料 '+fmt(latest.length)+' 篇 · arXiv '+fmt(arxiv)+' 篇 · 资讯 '+fmt(news)+' 篇</b><div class="filter-row">'+filterButton('recent','1','近一年')+'</div></div><p class="muted">按公开资料日期统计，未核验日期不计入近一年。</p></section><div class="tiles">'+tile+'</div><div class="library-grid"><section class="library-panel"><div class="listhead"><h2 id="resultCount"></h2><span class="muted">公开研究资料</span></div><div class="filter-controls"><div class="filter-row">'+filterStatus+'</div><div class="filter-row" role="group" aria-label="资料来源">'+filterKinds+'</div><div class="filter-row"><select id="month" aria-label="月份"><option value="">全部月份</option>'+monthOptions.map(m=>'<option>'+esc(m)+'</option>').join('')+'</select>'+filterButton('arxiv','1','仅 arXiv')+'<select id="sort" aria-label="排序"><option value="arxiv">arXiv 优先</option><option value="recent">最新优先</option><option value="review">研读记录优先</option></select></div></div><div class="cards" id="cards"></div><div class="pagination"><button class="outline" id="prev">上一页</button><span id="pages"></span><button class="outline" id="next">下一页</button></div></section>'+rail+'</div>'
  $('month').value=month;$('sort').value=sort
  $('requestUpdate').onclick=()=>requestUpdate()
@@ -336,6 +376,6 @@ $('syncNav').onclick=()=>{if(current){goHome();setTimeout(()=>$('syncPanel')?.sc
 $('globalSearch').onsubmit=e=>{e.preventDefault();query=$('headerQuery').value;page=1;if(current){subject='全部资料';onlyFavorites=false;goHome()}else if(rows.length)applyFilters()}
 $('headerQuery').oninput=e=>{query=e.target.value;page=1;if(!current&&rows.length)applyFilters()}
 window.addEventListener('hashchange',renderRoute)
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});setInterval(()=>{if(!document.hidden)sync()},300000)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});setInterval(()=>{if(!document.hidden)sync()},15000)
 sync()
 
