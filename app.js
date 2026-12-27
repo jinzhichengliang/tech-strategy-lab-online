@@ -44,16 +44,16 @@ async function getPart(spec,i){
   const r=await cache.match(key)
   if(r)return await verifiedPart(spec,i,0,r)
  }catch{}
- for(let attempt=0;attempt<5;attempt++){
+ for(let attempt=0;attempt<6;attempt++){
   try{return await verifiedPart(spec,i,attempt,null,cache,key)}catch(e){
-   if(attempt===4)throw e
+   if(attempt===5||/HTTP (403|429)/.test(e.message))throw e
    await new Promise(resolve=>setTimeout(resolve,1200*2**attempt+Math.random()*500))
   }
  }
 }
 async function verifiedPart(spec,i,attempt,cachedPart,cache,key){
  if(spec.path!=='parts/'+String(i).padStart(3,'0')+'.b64'||!Number.isInteger(spec.count)||spec.count<0||! /^[a-f0-9]{64}$/.test(spec.sha256))throw Error('分片清单错误')
- const r=cachedPart||await fetch(DATA_ROOT+spec.path+(attempt===1?'?v='+spec.sha256:''),{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(30000)})
+ const r=cachedPart||await fetch(DATA_ROOT+spec.path+(attempt?'?v='+spec.sha256+'&retry='+attempt:''),{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(30000)})
  if(!r.ok)throw Error('第 '+(i+1)+' 个分片读取失败，HTTP '+r.status)
  const s=(await r.text()).trim();if(s.length>3_000_000||! /^[A-Za-z0-9+/=]+$/.test(s))throw Error('分片编码错误')
  const b=Uint8Array.from(atob(s),ch=>ch.charCodeAt(0))
@@ -63,22 +63,43 @@ async function verifiedPart(spec,i,attempt,cachedPart,cache,key){
  if(cache)try{await cache.put(key,new Response(s))}catch{}
  return data
 }
+async function readManifest(){
+ for(let retry=0;retry<4;retry++){
+  try{
+   const r=await fetch(DATA_ROOT+'manifest.json?t='+Date.now(),{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(25000)})
+   if(!r.ok)throw Error('清单暂不可访问，HTTP '+r.status)
+   const m=await r.json();checkManifest(m)
+   if(await sha(new TextEncoder().encode(m.parts.map(x=>x.sha256).join('')))!==m.dataVersion)throw Error('清单校验失败')
+   return m
+  }catch(e){
+   if(retry===3||/HTTP (403|429)/.test(e.message))throw e
+   await new Promise(resolve=>setTimeout(resolve,1000*2**retry))
+  }
+ }
+}
 async function newest(){
- const r=await fetch(DATA_ROOT+'manifest.json?t='+Date.now(),{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(25000)})
- if(!r.ok)throw Error('公开镜像暂不可访问')
- const m=await r.json();checkManifest(m)
- if(await sha(new TextEncoder().encode(m.parts.map(x=>x.sha256).join('')))!==m.dataVersion)throw Error('清单校验失败')
+ const m=await readManifest()
  if(manifest&&Date.parse(m.syncedAt)<Date.parse(manifest.syncedAt))throw Error('正在等待新版本')
  if(m.dataVersion===manifest?.dataVersion)return null
- let n=0;const out=new Array(128),workers=[]
- async function worker(){for(;;){const i=n++;if(i>=128)return;out[i]=await getPart(m.parts[i],i);const p=$('progress');if(p)p.textContent='已核验 '+fmt(out.filter(Boolean).length)+' / 128 个资料分片'}}
- for(let i=0;i<6;i++)workers.push(worker())
- await Promise.all(workers)
+ let n=0,complete=0
+ const out=new Array(128),failures=[]
+ async function worker(){
+  while(n<128){
+   const i=n++
+   try{out[i]=await getPart(m.parts[i],i);complete++}catch(e){failures.push(e);if(/HTTP (403|429)/.test(e.message))n=128}
+   for(const id of ['progress','syncStatus','retry']){
+    const p=$(id)
+    if(p)p.textContent='校验中 '+complete+' / 128'
+   }
+  }
+ }
+ await Promise.all(Array.from({length:5},worker))
+ if(failures.length)throw failures[0]
  const rs=out.flat(),keys=new Set()
  for(const x of rs){if(!x||typeof x.recordKey!=='string'||keys.has(x.recordKey)||typeof x.title!=='string'||!safeURL(x.url)||(x.read&&!x.review?.fullRead))throw Error('资料记录校验失败');keys.add(x.recordKey)}
  if(rs.length!==m.count||rs.filter(read).length!==m.reviewCount)throw Error('资料总数不一致')
- const verify=await fetch(DATA_ROOT+'manifest.json?verify='+Date.now(),{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(25000)})
- if(!verify.ok||(await verify.json()).dataVersion!==m.dataVersion)throw Error('分片核验期间更新，请重试')
+ const verify=await readManifest()
+ if(verify.dataVersion!==m.dataVersion)throw Error('分片核验期间更新，请重试')
  try{
   const c=await caches.open('zh-public-parts-1'),keys=await c.keys()
   if(keys.length>160)for(const key of keys)if(!m.parts.some(p=>key.url.endsWith('?sha='+p.sha256)))await c.delete(key)
@@ -127,7 +148,7 @@ async function sync(force=false){
   let next
   try{next=await newest()}catch(e){if(!String(e.message).includes('分片核验'))throw e;next=await newest()}
   warning=''
-  if(next){if(manifest&&ownerHint)changeHint('已核验新的公开版本。');manifest=next.manifest;rows=next.rows;await persist(next);if(!current||!document.querySelector('.reader'))renderRoute()}
+  if(next){if(manifest&&ownerHint.startsWith('两端已核验'))changeHint('已核验新的公开版本。');manifest=next.manifest;rows=next.rows;await persist(next);if(!current||!document.querySelector('.reader'))renderRoute()}
   if(!current)renderList()
  }catch(e){warning='最新数据暂无法读取（'+String(e.message).slice(0,120)+'）。'+(rows.length?'当前保留上次成功校验的数据。':'请检查网络并点击重试。');if(!rows.length)$('main').innerHTML='<div class="empty"><h2>暂时无法加载研究资料</h2><p>'+esc(warning)+'</p><button id="retry">重试</button> <button id="ownerRetry">更新与同步 ↗</button><p role="status" id="requestState"></p></div>', $('retry').onclick=()=>sync(true),$('ownerRetry').onclick=()=>requestUpdate();else if(!current)renderList()}
  finally{loading=false;status()}
