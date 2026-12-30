@@ -27,12 +27,42 @@ const canonical=x=>x.recordKey||x.id
 function slot(id){let n=0;for(const c of id)n=(n*31+c.charCodeAt(0))&7;return n.toString(16).padStart(2,'0')}
 const clean=t=>String(t||'').replace(/\s+/g,' ').trim()
 function short(t,n=90){t=clean(t);return t.length>n?t.slice(0,n)+'…':t}
+// Keep technical names and numeric evidence intact. Never infer an expansion for an abbreviation.
+function faithful(raw,translated){
+ const z=clean(translated).replaceAll('电荷喷射','电荷注入').replaceAll('能量波段','能带').replaceAll('铁电极化逆转','铁电极化翻转')
+ if(!z||/(.{3,12})\1{2,}/.test(z))return ''
+ const first=raw.split(/\.\s+(?=[A-Z(])/)[0].slice(0,155)
+ const anchors=first.match(/\b(?:[A-Z]{2,}[A-Za-z0-9]*(?:[-‐][A-Za-z0-9]+)*|[A-Z][a-z]+[A-Z][a-zA-Z]*|\d+(?:\.\d+)?)\b/g)||[]
+ if(anchors.some(a=>!z.toLowerCase().includes(a.toLowerCase())))return ''
+ return z
+}
+const readings={
+ 'arxiv:2612.43098':[
+ ['票价算对了吗','算式没有错，答案为什么还会错？','一家人出游五次。用题解假设的票价算，日票和年票分别要 570 和 450 美元。按参考票价重算，两项就变成 800 和 405 美元。问题出在一开始用了什么票价。','保持出游次数不变，只替换价格前提。两组输入都使年票更省钱，但差额从 120 变成 395 美元。只验算最后一步，会遗漏上游输入错误。'],
+ ['定位出错步骤','系统如何从一串步骤里找出优先检查的那一步？','先看每一步做过什么，再用参考资料判断哪一步最可疑。几步并列时，优先追查时间靠前的一步。','AE-SCM 定义干预方式。排序器读取轨迹和参考资料，第二阶段将四个按排名归一化的信号加权，加入角色先验并把得分限制在 0 到 1 之间。第三阶段处理并列。优先级还需用干预结果验证。']
+ ],
+ 'arxiv:2612.41434':[
+ ['实机任务','机器人怎样从开始姿态走到完成任务？','每行是 ProDigi 在 Proception 1 上成功完成一次任务的过程。从左向右追踪同一物体，观察手和物体的相对位置。','每一行对应一次成功试验。连续帧能说明动作过程，无法据此估算成功率，还需失败次数和重复试验总数。'],
+ ['从规划到执行','谁决定下一步，谁把它变成机器人动作？','接任务前，智能体先准备工具。执行时，它逐步规划动作，ProDigi 检查关节目标并交给控制器。动作完成后再根据新观察决定下一步。','区分工具准备、动作规划、关节目标检查和控制执行。观察反馈闭合了外层决策回路，控制器负责落实关节目标。'],
+ ['一次决策的输入','机器人做一次决定能看到多少信息？','它会回看 0.8 秒内的四次观察。每次都能看到头部和两只手腕的画面，还能知道 57 个关节角度。图中旁观者视角只给读者看。','单次决策包含四个时刻的三路相机输入和关节测量。核对智能体实际可见的信息时，应排除仅作示意的外部视角。'],
+ ['关节动作热图','六次决策为什么会发出 87 条指令？','上排把每次决策结束后的姿态定格，下排按指令展开。颜色越深，这组关节的目标角度变化越大。','香蕉任务的动作空间为 57 维。上图展示六次决策末端的实测姿态，下图每列是一条指令，共 87 列。色阶表示各组关节指令角度的平均变化，不能直接当作实测位移。']
+ ],
+ 'doi:10.1002/advs.79192':[
+ ['极化与电荷注入','为什么加在栅极上的电压会引起两种竞争效应？','把器件看成两个串联电容。相同电荷下，电容较小的一侧分到更高电压。读出变化可能同时受到铁电极化与电荷注入影响。','面内 MFMIS FeFET 可近似为 C1、C2 串联。C1 大于 C2 时，按 V=Q/C，C2 分压更高。需要结合偏压历史和器件结构判断哪种机制占主导。'],
+ ['能带与电荷','怎样从器件位置读懂两套能带图？','先在显微照片中认出沟道和控制栅，再把同一位置对应到下方两组能带图，比较极化占主导和电荷注入占主导时的区别。','A1、A2 分别对应沟道区和控制栅区。图中标尺为 70 μm。显微图呈现几何关系，能带图用于解释电荷与极化演化，证据性质不同。'],
+ ['面积比与转移曲线','两块区域的面积比例变了，读出的电流会怎样变化？','先按面积比 2、3、5 认出三组器件，再选相同的扫压范围，比较正扫和反扫曲线的相对位置。','图 a 至 c 在漏源电压 1 V 下测得双向扫描转移特性。分开比较 A1/A2 与栅压扫描范围的影响，避免把两项条件同时改变产生的差异归给单个变量。'],
+ ['多级电导','写出多个电导档位后，能保持多久？','将面内结构与顶栅结构放在一起。先看脉冲怎样改变电导，再看各个档位随时间能否持续分开。','对照 MFMIS 与 MFS 器件的多级电导、保持特性和突触可塑性。铁电畴演化是对电导调制的机理解释，保持曲线用来检验状态是否稳定。'],
+ ['一致性与存内计算','整片晶圆制成的器件都测过了吗？','照片展示了两英寸晶圆上的 500 个器件。转移曲线来自随机抽取的 108 个器件。读图时要把制造数量和实测样本数分清。','A1/A2 为 2 的面内 MFMIS FeFET 集成在两英寸晶圆上。比较 108 个抽样器件的转移曲线可评估离散性，应用层结果还要结合映射条件与误差模型。']
+ ]
+}
+
 function interpret(r,x){
  let cap=clean(r.caption).replace(/^(?:Fig(?:ure)?\.?|图)\s*\d+\s*[:.、]?\s*/i,'')
  const [,kind,q,a,b,...labels]=rules.find(([re])=>re.test(cap))
  let ctx=short(x.review?.design||x.review?.summary||x.abstractZh||x.titleZh||x.title,118)
- const zh=short(r.zh,160),topic=zh||short(cap,85),note=short(r.ref,230)
+ const review=(!r.pageView&&['VERDICT','ProDigi','MFMIS'].some(k=>(String(x.original||x.title)+' '+cap).includes(k)))?readings[canonical(x)]?.[r.n-1]:null,zh=short(faithful(cap,r.zh),160),topic=zh||short(cap,85),note=short(r.ref,230)
  const nums=cap.match(/(?:\d+(?:\.\d+)?\s*(?:%|×|nm|mV|μs|ms|GB|GiB|MHz|GHz|TOPS|tokens?\b))/gi)||[]
+ r={...r,refZh:faithful(r.ref||'',r.refZh)}
  const details=nums.length?'图注中的量值包括 '+[...new Set(nums)].slice(0,4).join('、')+'，需与各自单位和条件一起读。':''
  const parts=cap.split(/\s*\([a-zA-Z]\)\s*/).slice(1)
  const boxes=r.boxes||[[2,3,46,93],[52,3,46,93]]
@@ -45,6 +75,11 @@ function interpret(r,x){
   const reason=[b.split('。')[0]+'。',details||b,b.split('。')[1]?b.split('。')[1]+'。':b]
   return [key,box,(part?'图注在这里讨论 '+short(part[1],65)+'。':'对照图'+r.n+'的'+pos+'。')+read[seq],reason[seq]+(ev?' '+(part?'子图依据':'图文线索')+'「'+ev+'」':'')]
  })
+ if(review&&!r.pageView){
+  const [name,question,plain,pro]=review
+  spots.forEach((s,i)=>{s[0]=s[0].split(' · ')[0]+' · '+(i===0?'读图线索':'证据核对');s[2]=i===0?plain:'对照图 '+r.n+' 复核这个问题。'+question;s[3]=i===0?'原图注「'+short(cap,162)+'」':pro})
+  return {...r,kind:'图文对读',name,q:question,plain,pro,spots}
+ }
  let evidence=r.refZh?' 正文机译「'+short(r.refZh,160)+'」':note?' 正文对照「'+note+'」':' 论文背景「'+ctx+'」'
  if(r.pageView){spots[0][0]='原页 · 图注上方';spots[1][0]='原页 · 图注位置'}
  return {...r,kind,name:short(topic,20),q,plain:(zh?'图注机译':'图注线索')+'「'+topic+'」 '+a,pro:evidence+' '+b+details,spots}
