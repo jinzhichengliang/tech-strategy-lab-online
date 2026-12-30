@@ -311,12 +311,20 @@ function renderArticle(x){
  current=x;guide=null;guideRequest++;if(pdf){pdf.destroy().catch(()=>{});pdf=null}activeTab='review';nav();window.scrollTo(0,0)
  const authorTitle=x.kind==='专利'?'发明人':['产品','规格','研究'].includes(x.kind)?'作者／发布者':'作者'
  const orgTitle=x.kind==='专利'?'申请人':'单位／机构'
- $('main').innerHTML='<div class="reader"><a class="back" href="#">← 返回资料库</a><section class="article-header"><div class="row"><div class="cardmeta">'+badges(x)+'<span>'+esc(dateKey(x)||'日期待核验')+'</span></div>'+star(x)+'</div><h1 class="article-title">'+esc(displayName(x))+'</h1><div class="original">'+(original(x)!==displayName(x)?esc(original(x)):'')+'</div><div class="credit"><span>'+authorTitle+'</span><span>'+esc(by(x)||'来源未完整提供')+'</span><span>'+orgTitle+'</span><span>'+esc(org(x)||'待核验')+'</span></div><div class="links">'+routeLinks(x)+'</div>'+bilingual(x)+'</section><div class="tabs" role="tablist"><button data-tab="review" role="tab" aria-selected="true">'+(read(x)?'研究解读':'未做全文解读')+'</button><button data-tab="guide" role="tab" aria-selected="false">原文精读</button><button data-tab="figures" role="tab" aria-selected="false">原图与表格</button><button data-tab="notes" role="tab" aria-selected="false">本机批注</button></div><section class="panel" id="articlePanel"></section></div>'
+ $('main').innerHTML='<div class="reader"><a class="back" href="#">← 返回资料库</a><section class="article-header"><div class="row"><div class="cardmeta">'+badges(x)+'<span>'+esc(dateKey(x)||'日期待核验')+'</span></div>'+star(x)+'</div><h1 class="article-title">'+esc(displayName(x))+'</h1><div class="original">'+(original(x)!==displayName(x)?esc(original(x)):'')+'</div><div class="credit"><span>'+authorTitle+'</span><span>'+esc(by(x)||'来源未完整提供')+'</span><span>'+orgTitle+'</span><span>'+esc(org(x)||'待核验')+'</span></div><div class="links">'+routeLinks(x)+'</div>'+bilingual(x)+'</section><div class="tabs" role="tablist">'+(x.kind==='论文'?'<button data-tab="original" role="tab" aria-selected="false">原图导读</button>':'')+'<button data-tab="review"  role="tab" aria-selected="true">'+(read(x)?'研究解读':'未做全文解读')+'</button><button data-tab="guide" role="tab" aria-selected="false">原文精读</button><button data-tab="figures" role="tab" aria-selected="false">原图与表格</button><button data-tab="notes" role="tab" aria-selected="false">本机批注</button></div><section class="panel" id="articlePanel"></section></div>'
  for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>selectTab(b.dataset.tab)
  for(const b of document.querySelectorAll('[data-star]'))b.onclick=()=>toggleStar(x.recordKey)
- bindAbstracts($('main'),[x]);selectTab('review')
+ bindAbstracts($('main'),[x]);selectTab(x.kind==='论文'?'original':'review')
 }
-function selectTab(tab){activeTab=tab;for(const b of document.querySelectorAll('[data-tab]'))b.setAttribute('aria-selected',b.dataset.tab===tab?'true':'false');const out=$('articlePanel');if(!out||!current)return;if(tab==='review'){out.innerHTML=reviewPanel(current);const pg=$('pendingGuide');if(pg)pg.onclick=()=>selectTab('guide');return}if(tab==='notes'){out.innerHTML='<h2>本机阅读批注</h2><p class="muted">批注仅保存在当前浏览器，不会上传或同步到公共资料库。</p><textarea id="noteInput" class="notes" placeholder="记录你的研究想法…">'+esc(notes[current.recordKey]||'')+'</textarea><div class="row"><span class="muted" id="noteStatus"></span><button id="saveNote">保存本机批注</button></div>';$('saveNote').onclick=()=>{notes[current.recordKey]=$('noteInput').value;$('noteStatus').textContent=save('notes',notes)?'已保存在本机':'浏览器存储空间不足'};return}renderGuidePanel()}
+function selectTab(tab){activeTab=tab;for(const b of document.querySelectorAll('[data-tab]'))b.setAttribute('aria-selected',b.dataset.tab===tab?'true':'false');const out=$('articlePanel');if(!out||!current)return;if(tab==='original'&&current.kind==='论文'){
+ out.innerHTML='<div id="original-guide"></div>'
+ ZFigure.mount($('original-guide'),current,{root:'./figure-data/',pdf:lazyPDF,direct:async item=>{
+  const g=guide||await SourceGuide.download(item)
+  return g.sections.flatMap(sec=>sec.blocks).filter(b=>b.type==='fig'&&b.images?.length).map(b=>({caption:b.caption,src:b.images[0].src,others:b.images.slice(1).map(z=>z.src),url:g.url}))
+ }})
+ return
+ }
+ if(tab==='review'){out.innerHTML=reviewPanel(current);const pg=$('pendingGuide');if(pg)pg.onclick=()=>selectTab('guide');return}if(tab==='notes'){out.innerHTML='<h2>本机阅读批注</h2><p class="muted">批注仅保存在当前浏览器，不会上传或同步到公共资料库。</p><textarea id="noteInput" class="notes" placeholder="记录你的研究想法…">'+esc(notes[current.recordKey]||'')+'</textarea><div class="row"><span class="muted" id="noteStatus"></span><button id="saveNote">保存本机批注</button></div>';$('saveNote').onclick=()=>{notes[current.recordKey]=$('noteInput').value;$('noteStatus').textContent=save('notes',notes)?'已保存在本机':'浏览器存储空间不足'};return}renderGuidePanel()}
 function renderGuidePanel(){
  const x=current,figures=activeTab==='figures';$('articlePanel').innerHTML='<h2>'+(figures?'原图与表格':'原文章节与逐段精读')+'</h2><p class="muted">由 V2.1 原文解析引擎按可访问的公开来源抽取章节、段落、图注和原图。浏览器跨域或版权限制会影响读取；不能获取全文时不冒充完整精读。可在原站下载 PDF 并在本机解析（不上传）。</p><div class="source-tools"><button class="primary" id="readSource">读取公开原文</button><label class="filelabel">选择本机 PDF<input type="file" id="localPDF" accept="application/pdf,.pdf"></label>'+routeLinks(x)+'</div><div id="guideState" class="muted"></div><div id="guideContent"></div>'
  $('readSource').onclick=()=>getGuide();$('localPDF').onchange=e=>{if(e.target.files[0])getGuide(e.target.files[0])}
@@ -378,4 +386,5 @@ $('headerQuery').oninput=e=>{query=e.target.value;page=1;if(!current&&rows.lengt
 window.addEventListener('hashchange',renderRoute)
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});setInterval(()=>{if(!document.hidden)sync()},15000)
 sync()
+
 
